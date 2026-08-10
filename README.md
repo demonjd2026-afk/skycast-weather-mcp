@@ -1,7 +1,23 @@
-# SkyCast – Weather Prediction MCP Server + Databricks Agent
+# ☁️ SkyCast — Weather Intelligence MCP Server
 
-> **Day 3 Homework** — Pattern borrowed from [`databricks-lakebase-app-day-3`](https://github.com/EcZachly/databricks-lakebase-app-day-3) (Alpaca paper-trading MCP).  
-> Weather API: **Open-Meteo** (no API key, no signup) + **NWS** (US alerts, no key).
+> Real-time weather intelligence via the Model Context Protocol, deployed on Databricks.  
+> Ask an AI agent natural-language weather questions and get answers grounded in live forecast data — no hallucination, no API keys required.
+
+---
+
+## What it does
+
+SkyCast is a **FastMCP server** that exposes 5 weather tools over the Model Context Protocol (MCP). A Databricks Agent Bricks agent uses these tools to answer natural-language weather questions — every figure it reports comes directly from a tool call, never from the model's training data.
+
+**Example interactions:**
+
+| Question | Tool called | Answer |
+|----------|-------------|--------|
+| "Will it rain in Chicago tomorrow?" | `get_travel_recommendation` | 48% rain · umbrella needed · score 8/10 |
+| "Should I bring a jacket to Austin this weekend?" | `get_travel_recommendation` | Extreme heat 40.8°C/105.4°F — no jacket, pack sunscreen |
+| "Compare weather in London, Tokyo and Sydney" | `compare_cities_weather` | London 25.1°C best · Tokyo 23.2°C humid · Sydney 12.1°C winter |
+| "Any severe weather alerts near Dallas?" | `get_severe_weather_alerts` | Active NWS alerts with severity, urgency, and expiry |
+| "Good day for outdoor activities in Seattle?" | `get_travel_recommendation` | 0% rain · 28.6°C · score 10/10 — perfect conditions |
 
 ---
 
@@ -11,49 +27,67 @@
 User (natural language)
         │
         ▼
-Agent Bricks agent  ──(MCP tool calls)──►  mcp_server/weather_mcp_server.py
-                                                    │
-                                          weather_broker.py
-                                            │             │
-                                     Open-Meteo API    NWS API
-                                  (geocode + forecast)  (US alerts)
+skycast-weather-agent          ← Databricks Supervisor Agent
+        │
+        │  MCP tool calls (streamable-http)
+        ▼
+Unity AI Gateway               ← main.default.skycast_weather_mcp
+        │
+        ▼
+skycast-weather-mcp            ← Databricks App (FastMCP server)
+        │
+        ▼
+weather_broker.py              ← All HTTP calls + parsing live here
+        │                  │
+  Open-Meteo API        NWS API
+  (geocoding +         (US severe
+   forecast)            weather alerts)
 
-dashboard/app.py  ◄──(reads same broker)──► Open-Meteo API
+skycast-dashboard              ← Databricks App (Flask UI)
+        │
+        ▼
+weather_broker.py → Open-Meteo API
 ```
 
-Two separate Databricks Apps from the same Git repo, same as Day 3:
-
-| App | Subfolder | Purpose |
-|-----|-----------|---------|
-| `skycast-weather-mcp` | `mcp_server/` | FastMCP server — MCP tool calls from Agent Bricks |
-| `skycast-dashboard` | `dashboard/` | Flask UI — live conditions, 7-day forecast, agent query log |
+Two independent Databricks Apps deploy from the same GitHub repo — the MCP server and the dashboard each have their own subfolder with their own `app.yaml` and `requirements.txt`.
 
 ---
 
-## Tools (5 total)
+## 5 MCP Tools
 
-| # | Tool name | Description |
-|---|-----------|-------------|
-| 1 | `get_current_weather(location)` | Live temperature, conditions, humidity, wind |
-| 2 | `get_forecast(location, days)` | Daily high/low, rain probability, wind — up to 16 days |
-| 3 | `get_travel_recommendation(location, target_date)` | **Derived judgement** — umbrella flag, outdoor score 0–10, tips |
-| 4 | `get_severe_weather_alerts(location)` | NWS active alerts (US only; returns clean note for non-US) |
-| 5 | `compare_cities_weather(cities)` | Side-by-side current conditions for 2–5 cities |
+| Tool | Signature | Description |
+|------|-----------|-------------|
+| Current conditions | `get_current_weather(location)` | Live temperature (°C + °F), humidity, wind, precipitation, conditions |
+| Multi-day forecast | `get_forecast(location, days)` | Daily high/low, rain probability, wind — up to 16 days |
+| Travel recommendation | `get_travel_recommendation(location, target_date)` | Scored (0–10) go/no-go with umbrella flag, wind advisory, packing tips |
+| Severe weather alerts | `get_severe_weather_alerts(location)` | Active NWS alerts — event, severity, urgency, area, expiry (US only) |
+| City comparison | `compare_cities_weather(cities)` | Side-by-side current conditions for 2–5 cities with best-weather ranking |
 
-Tool 3 is the "prediction" tool: it applies threshold logic (rain ≥ 40 %, wind ≥ 40 km/h,
-heat ≥ 38 °C, frost ≤ 2 °C) and produces a scored recommendation — it never just echoes
-the raw API.
+### Prediction logic — `get_travel_recommendation`
+
+This tool applies threshold-based logic to the forecast — it is not a raw API pass-through:
+
+| Condition | Threshold | Deduction |
+|-----------|-----------|-----------|
+| Rain probability | ≥ 40% | −1 per 20% band (max −4) |
+| Heavy rain | ≥ 10 mm | −2 |
+| Strong wind | ≥ 40 km/h | −1 |
+| Extreme heat | ≥ 38°C | −2 |
+| Frost risk | ≤ 2°C overnight | −1 |
+| Base score | — | +10 |
+
+Returns: `outdoor_activity_score` (0–10), `umbrella_needed`, `wind_advisory`, `extreme_temp_warning`, `recommendation` (str), `tips` (list).
 
 ---
 
-## Weather API
+## Weather APIs
 
-| API | Auth | Coverage |
-|-----|------|----------|
-| [Open-Meteo](https://open-meteo.com/) | None — zero signup | Global, ~10,000 calls/day |
-| [NWS (weather.gov)](https://api.weather.gov/) | None | US alerts only |
+| API | Auth | Coverage | Calls/day |
+|-----|------|----------|-----------|
+| [Open-Meteo](https://open-meteo.com/) | None — zero signup | Global geocoding + forecast | ~10,000 free |
+| [NWS / NOAA](https://api.weather.gov/) | None — zero signup | US severe weather alerts | Unlimited |
 
-No secrets needed. No `.env` required to run locally.
+No `.env` file needed. No API keys anywhere in the codebase.
 
 ---
 
@@ -62,53 +96,70 @@ No secrets needed. No `.env` required to run locally.
 ```
 skycast-weather-mcp/
 ├── mcp_server/
-│   ├── weather_mcp_server.py   # FastMCP server — thin @mcp.tool wrappers
-│   ├── weather_broker.py       # All HTTP calls + parsing (Open-Meteo, NWS)
-│   ├── requirements.txt
-│   └── app.yaml                # Databricks App config
+│   ├── weather_mcp_server.py     # FastMCP server — 5 thin @mcp.tool wrappers
+│   ├── weather_broker.py         # All HTTP calls + parsing (Open-Meteo, NWS)
+│   ├── requirements.txt          # fastmcp, httpx
+│   └── app.yaml                  # Databricks App config (streamable-http)
 ├── dashboard/
-│   ├── app.py                  # Flask dashboard
-│   ├── weather_broker.py       # Duplicate (each App deploys independently)
+│   ├── app.py                    # Flask dashboard — current conditions, forecast, agent log
+│   ├── weather_broker.py         # Duplicate of mcp_server copy (independent deploy)
 │   ├── templates/
-│   │   └── index.html
-│   ├── requirements.txt
-│   └── app.yaml
-├── agent_system_prompt.md      # Paste this into Agent Bricks
+│   │   └── index.html            # Dark-themed dashboard UI
+│   ├── requirements.txt          # flask, httpx
+│   └── app.yaml                  # Databricks App config
+├── agent_system_prompt.md        # System prompt for the Agent Bricks agent
+├── skycast-weather-mcp-presentation.pdf  # Project presentation
 ├── .env.example
 ├── .gitignore
 └── README.md
 ```
 
+> `weather_broker.py` is duplicated in both `mcp_server/` and `dashboard/` because each Databricks App deploys independently from its own subfolder — there is no shared Python package install step across Apps.
+
 ---
 
-## Local setup (test before Databricks deploy)
+## Tech stack
+
+| Component | Technology | Why |
+|-----------|-----------|-----|
+| MCP server | FastMCP 3.4.6 | Native `@mcp.tool` decorators, auto-generates tool schema, streamable-http transport |
+| Forecast data | Open-Meteo | Zero signup, zero key, global coverage, WMO-coded conditions |
+| Alert data | NWS / NOAA | Official US government data, keyless, real-time GeoJSON |
+| Agent | Databricks Supervisor Agent | Supports external MCP servers via Unity AI Gateway |
+| MCP gateway | Unity AI Gateway | Registers the MCP server, governs tool access, records usage |
+| Dashboard | Flask | Lightweight, serverless-friendly, fits Databricks App model |
+| Auth | OAuth M2M (service principal) | Databricks Apps require workspace OAuth — PAT tokens are rejected by the App proxy |
+
+---
+
+## Local setup
 
 ```bash
-# 1. Clone the repo
-git clone https://github.com/<your-username>/skycast-weather-mcp.git
+# Clone
+git clone https://github.com/demonjd2026-afk/skycast-weather-mcp.git
 cd skycast-weather-mcp
 
-# 2. Run the MCP server locally (port 8000)
+# Run MCP server (port 8000)
 cd mcp_server
 pip install -r requirements.txt
 python weather_mcp_server.py
 
-# 3. In a second terminal — run the dashboard (port 8001)
+# In a second terminal — run dashboard (port 8001)
 cd dashboard
 pip install -r requirements.txt
 python app.py
-
-# Open http://localhost:8001 — live weather loads immediately (no API key needed)
+# Open http://localhost:8001
 ```
 
-**Quick tool smoke-test (curl):**
+**Smoke-test the MCP server:**
+
 ```bash
 # List tools
 curl -X POST http://localhost:8000/mcp \
   -H "Content-Type: application/json" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
 
-# Call get_current_weather
+# Call a tool
 curl -X POST http://localhost:8000/mcp \
   -H "Content-Type: application/json" \
   -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_current_weather","arguments":{"location":"Chicago"}}}'
@@ -116,130 +167,82 @@ curl -X POST http://localhost:8000/mcp \
 
 ---
 
-## Databricks Free Edition — step-by-step
+## Databricks deployment
 
-> Uses the same Git folder + Apps UI approach as Day 3 (no CLI required).
-
-### Step 1 — Push the repo to GitHub
+### 1. Push to GitHub
 
 ```bash
-cd skycast-weather-mcp
-git init
-git add .
-git commit -m "Initial SkyCast Weather MCP submission"
+git init && git add .
+git commit -m "Initial commit"
 git remote add origin https://github.com/<your-username>/skycast-weather-mcp.git
 git push -u origin main
 ```
 
-### Step 2 — Create a Git folder in Databricks
+### 2. Create a Git folder in Databricks
 
-1. In your workspace sidebar → **Workspace** → **Add** → **Git folder**.
-2. Paste your GitHub repo URL, choose a folder name (e.g. `skycast-weather-mcp`), click **Create**.
-3. Databricks will clone the repo. You'll see both `mcp_server/` and `dashboard/` subfolders.
+Workspace → **Add** → **Git folder** → paste repo URL → Create.
 
-### Step 3 — Deploy the MCP server App
+### 3. Deploy the MCP server App
 
-1. Sidebar → **Compute** → **Apps** → **Create app** → **Custom**.
-2. Name it `skycast-weather-mcp`.
-3. Under **Source**, choose **Git folder** → select your cloned repo → set subfolder to `mcp_server/`.
-4. Click **Deploy**. Wait for the green "Running" status.
-5. **Copy the App URL** — you'll need it in Step 5 (looks like `https://skycast-weather-mcp-<hash>.azuredatabricks.net`).
+Compute → **Apps** → **Create app** → Custom  
+Source: Git folder → subfolder `mcp_server/`  
+Name: `skycast-weather-mcp` → **Deploy**  
+Copy the App URL once Running.
 
-### Step 4 — Deploy the Dashboard App
+### 4. Deploy the Dashboard App
 
-1. **Compute** → **Apps** → **Create app** → **Custom**.
-2. Name it `skycast-dashboard`.
-3. Source → Git folder → same repo → subfolder `dashboard/`.
-4. **Deploy**. Open the App URL to confirm the dashboard loads with live weather data.
+Same steps, subfolder `dashboard/`, name `skycast-dashboard`.
 
-### Step 5 — Register the MCP server as an External MCP
+### 5. Register the MCP server in AI Gateway
 
-1. Sidebar → **AI & BI** → **AI Gateway** → **MCPs** → **Add MCP** (or **Register external MCP**).
-2. Paste the `skycast-weather-mcp` App URL from Step 3 as the server endpoint.  
-   *(Databricks expects streamable-HTTP transport — `weather_mcp_server.py` already uses this.)*
-3. Name it `skycast-weather` → **Save**.
-4. Databricks will introspect the server and list all 5 tools automatically.
+AI/ML → **AI Gateway** → **MCPs** → **+ MCP** → Connect an existing MCP server
 
-### Step 6 — Create the Agent Bricks agent
+| Field | Value |
+|-------|-------|
+| Name | `skycast_weather_mcp` |
+| Server URL | `https://<your-app-url>/mcp` |
+| Authentication | OAuth M2M |
+| Token endpoint | `https://<workspace>.cloud.databricks.com/oidc/v1/token` |
+| Client ID | Service principal Application ID |
+| Client secret | Generated from the service principal Secrets tab |
+| OAuth scope | `all-apis` |
 
-1. Sidebar → **Agents** → **Agent Bricks** → **Create agent**.
-2. Choose **Custom LLM** agent type.
-3. Under **Tools**, click **Add tool** → **External MCP** → select `skycast-weather`.  
-   Enable all 5 tools (or start with the first 3 and add the rest after testing).
-4. Under **System prompt**, paste the full contents of `agent_system_prompt.md`.
-5. Click **Evaluate** to run auto-evaluation against sample prompts.
-6. **Deploy** the agent.
+> **Auth note:** Databricks Apps use workspace OAuth — PAT Bearer tokens are silently rejected by the App proxy. Use OAuth M2M with a service principal instead.  
+> The App also needs **Share → All workspace users → Can Use** permission for the AI Gateway to reach it.
 
-### Step 7 — Test the agent
+Click **Create & load tools** — all 5 tools are discovered automatically.
 
-Chat with the deployed agent using the prompts in the Demo section below.
-Watch queries appear in the dashboard's "Recent Agent Queries" panel in near real time.
+### 6. Create the Agent Bricks agent
+
+AI/ML → **Agents** → **Create agent** → Supervisor Agent  
+Tools → **Add a UC MCP Service** → select `main.default.skycast_weather_mcp`  
+Instructions → paste contents of `agent_system_prompt.md`
 
 ---
 
-## Agent Demo — 3 sample questions and answers
+## Dashboard
 
-### Q1: "Will it rain in Chicago tomorrow?"
+The Flask dashboard (`skycast-dashboard`) shows:
 
-**Tool called:** `get_travel_recommendation(location="Chicago", target_date="2026-08-09")`
-
-**Agent answer:**
-> Looking at tomorrow's forecast for Chicago, Illinois, United States:
-> - **Conditions:** Partly cloudy
-> - **High:** 28°C (82.4°F) · **Low:** 19°C (66.2°F)
-> - **Rain probability:** 25% — below the 40% threshold
-> - **Umbrella needed:** No
-> - **Outdoor activity score:** 8/10
->
-> Tomorrow looks pleasant in Chicago. No umbrella needed — rain probability is only 25%.
-> Comfortable temperatures in the high 20s. Great day for being outside!
+- **Current conditions** for 5 global cities (live from Open-Meteo)
+- **7-day forecast** with switchable city tabs — high/low, rain probability, wind
+- **Recent agent queries** — logged via a `/log` POST endpoint the agent can call
 
 ---
 
-### Q2: "Should I bring a jacket to Austin this weekend?"
+## Key engineering notes
 
-**Tools called:**
-1. `get_travel_recommendation(location="Austin", target_date="2026-08-15")`  *(Saturday)*
-2. `get_travel_recommendation(location="Austin", target_date="2026-08-16")`  *(Sunday)*
+**Broker pattern** — all HTTP calls and response parsing live in `weather_broker.py`. Tool functions in `weather_mcp_server.py` are thin wrappers that validate inputs, call the broker, and catch errors. This separation means adding or changing tools never requires touching HTTP code.
 
-**Agent answer:**
-> **Saturday (Aug 15):** Clear sky · High 39°C (102.2°F) / Low 26°C (78.8°F) · Score: 4/10  
-> ⚠️ Extreme heat warning — 39°C exceeds the 38°C threshold. Stay hydrated, avoid midday sun.  
-> No jacket needed — but sunscreen and water are essential.
->
-> **Sunday (Aug 16):** Partly cloudy · High 37°C (98.6°F) / Low 25°C (77°F) · Score: 6/10  
-> Still hot but a degree cooler. Same advice applies.
->
-> **Summary:** Skip the jacket — Austin this weekend is hot. Pack light, breathable clothing,
-> sunscreen, and plenty of water. Outdoor activity is doable in the morning/evening, not midday.
+**Transport** — FastMCP's SSE transport (`/sse`) returns HTTP 406 to Databricks AI Gateway's POST-based discovery probes. The correct transport for Databricks is `streamable-http` (`/mcp`).
+
+**Error handling** — every tool catches `ValueError` and `RuntimeError` and returns `{"error": "..."}` rather than raising. The agent's system prompt instructs it to surface these errors clearly and ask for a more specific location name if geocoding fails.
+
+**Non-US alerts** — `get_severe_weather_alerts` calls the NWS API for any location. For non-US coordinates, the API returns an empty result; the broker wraps this in a clean note rather than an error, so the agent can respond gracefully.
 
 ---
 
-### Q3: "Is there any severe weather near Houston right now?"
+## Author
 
-**Tools called:**
-1. `get_current_weather(location="Houston, TX")`
-2. `get_severe_weather_alerts(location="Houston, TX")`
-
-**Agent answer:**
-> **Current conditions in Houston, Texas, United States:**
-> 30°C (86°F), Partly cloudy, Humidity 72%, Wind 15 km/h.
->
-> **NWS Active Alerts:** 1 alert found  
-> 🟡 **Heat Advisory** · Severity: Moderate · Urgency: Expected  
-> Area: Harris County · Effective: 2026-08-09T12:00Z · Expires: 2026-08-09T21:00Z  
-> Heat index values up to 105°F (40.6°C) expected during peak afternoon hours.
->
-> Take the Heat Advisory seriously — limit outdoor exertion between noon and 7 PM.
-
----
-
-## Notes
-
-- `mcp_server/` and `dashboard/` each contain their own copy of `weather_broker.py`
-  for the same reason Day 3 does: each Databricks App deploys independently from its
-  own subfolder, so shared code must be co-located with each app.
-- No secrets are needed or committed. Open-Meteo and NWS are completely free and keyless.
-- If you later switch to WeatherAPI.com (paid, for historical data or more granular hourly
-  forecasts), follow the `_secret()` / `WorkspaceClient().secrets.get_secret()` pattern
-  from Day 3's `alpaca_broker.py` and store the key under a Databricks secret scope.
+**Jayanth Dolai** · Senior Data Engineer  
+[LinkedIn](https://www.linkedin.com/in/jayanth-dolai-7b115213a/) · [GitHub](https://github.com/demonjd2026-afk)
