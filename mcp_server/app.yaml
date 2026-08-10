@@ -1,0 +1,13 @@
+# Databricks App configuration — MCP server
+# Deploy this subfolder as its own Databricks App (e.g. "skycast-weather-mcp")
+command: ["python", "weather_mcp_server.py"]
+
+env:
+  # No API key needed for Open-Meteo or NWS.
+  # If you switch to WeatherAPI.com, add a secret here:
+  # - name: WEATHER_API_KEY
+  #   valueFrom:
+  #     secretScope: skycast
+  #     secretKey: weather-api-key
+  - name: APP_ENV
+    value: "production"

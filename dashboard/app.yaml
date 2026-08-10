@@ -1,0 +1,6 @@
+# Databricks App configuration — Dashboard
+command: ["python", "app.py"]
+
+env:
+  - name: APP_ENV
+    value: "production"

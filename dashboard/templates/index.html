@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SkyCast – Weather MCP Dashboard</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+           background: #0f172a; color: #e2e8f0; min-height: 100vh; }
+    header { background: #1e293b; padding: 16px 32px; display: flex;
+             align-items: center; gap: 12px; border-bottom: 1px solid #334155; }
+    header h1 { font-size: 1.4rem; color: #38bdf8; }
+    header span { font-size: 0.85rem; color: #64748b; }
+    main { max-width: 1200px; margin: 0 auto; padding: 24px 32px; }
+    h2 { font-size: 1rem; font-weight: 600; color: #94a3b8;
+         text-transform: uppercase; letter-spacing: .06em; margin-bottom: 12px; }
+
+    /* City cards */
+    .city-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+                 gap: 16px; margin-bottom: 32px; }
+    .city-card { background: #1e293b; border: 1px solid #334155; border-radius: 12px;
+                 padding: 20px; transition: border-color .2s; }
+    .city-card:hover { border-color: #38bdf8; }
+    .city-card a { text-decoration: none; color: inherit; }
+    .city-name { font-size: 0.95rem; font-weight: 600; color: #cbd5e1; margin-bottom: 8px; }
+    .city-temp { font-size: 2rem; font-weight: 700; color: #f1f5f9; }
+    .city-cond { font-size: 0.8rem; color: #94a3b8; margin-top: 4px; }
+    .city-detail { font-size: 0.75rem; color: #64748b; margin-top: 6px; }
+    .error-card { border-color: #ef4444; }
+    .error-card .city-cond { color: #f87171; }
+
+    /* Forecast table */
+    .forecast-section { background: #1e293b; border: 1px solid #334155;
+                        border-radius: 12px; padding: 20px; margin-bottom: 32px; }
+    .forecast-nav { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; }
+    .forecast-nav a { padding: 6px 14px; border-radius: 20px; font-size: 0.8rem;
+                      background: #0f172a; color: #94a3b8; text-decoration: none;
+                      border: 1px solid #334155; transition: all .2s; }
+    .forecast-nav a.active, .forecast-nav a:hover
+                            { background: #38bdf8; color: #0f172a; border-color: #38bdf8; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+    th { text-align: left; padding: 8px 12px; color: #64748b;
+         border-bottom: 1px solid #334155; font-weight: 500; }
+    td { padding: 10px 12px; border-bottom: 1px solid #1e293b; }
+    tr:last-child td { border-bottom: none; }
+    .rain-high { color: #60a5fa; }
+    .rain-low  { color: #64748b; }
+
+    /* Query log */
+    .log-section { background: #1e293b; border: 1px solid #334155;
+                   border-radius: 12px; padding: 20px; }
+    .log-empty { color: #475569; font-size: 0.85rem; font-style: italic; }
+    .log-entry { border-left: 3px solid #38bdf8; padding: 10px 16px;
+                 margin-bottom: 12px; background: #0f172a; border-radius: 0 8px 8px 0; }
+    .log-ts { font-size: 0.7rem; color: #475569; margin-bottom: 4px; }
+    .log-q  { font-size: 0.85rem; color: #e2e8f0; font-weight: 500; }
+    .log-a  { font-size: 0.8rem; color: #94a3b8; margin-top: 4px; }
+    .log-tools { font-size: 0.7rem; color: #60a5fa; margin-top: 4px; }
+    footer { text-align: center; color: #334155; font-size: 0.75rem; padding: 24px; }
+  </style>
+</head>
+<body>
+<header>
+  <h1>☁️ SkyCast Weather MCP</h1>
+  <span>Databricks Agent Bricks · Open-Meteo · NWS</span>
+</header>
+<main>
+
+  <!-- Current conditions -->
+  <h2>Current Conditions</h2>
+  <div class="city-grid">
+    {% for c in city_data %}
+    <div class="city-card {% if c.get('error') %}error-card{% endif %}">
+      <a href="/?city={{ c.location | urlencode }}">
+        <div class="city-name">{{ c.location }}</div>
+        {% if c.get('error') %}
+          <div class="city-cond">{{ c.error }}</div>
+        {% else %}
+          <div class="city-temp">{{ c.temperature_c }}°C</div>
+          <div class="city-cond">{{ c.conditions }}</div>
+          <div class="city-detail">
+            💧 {{ c.humidity_pct }}% &nbsp;|&nbsp; 💨 {{ c.wind_speed_kmh }} km/h
+          </div>
+        {% endif %}
+      </a>
+    </div>
+    {% endfor %}
+  </div>
+
+  <!-- 7-day forecast -->
+  <div class="forecast-section">
+    <h2>7-Day Forecast</h2>
+    <div class="forecast-nav">
+      {% for city in demo_cities %}
+      <a href="/?city={{ city | urlencode }}"
+         class="{% if city == selected_city %}active{% endif %}">{{ city }}</a>
+      {% endfor %}
+    </div>
+    {% if forecast.get('error') %}
+      <p style="color:#f87171">{{ forecast.error }}</p>
+    {% else %}
+    <table>
+      <thead>
+        <tr>
+          <th>Date</th><th>Conditions</th>
+          <th>High</th><th>Low</th>
+          <th>Rain Prob.</th><th>Precip (mm)</th><th>Wind (km/h)</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for day in forecast.forecast %}
+        <tr>
+          <td>{{ day.date }}</td>
+          <td>{{ day.conditions }}</td>
+          <td>{{ day.temp_max_c }}°C / {{ day.temp_max_f }}°F</td>
+          <td>{{ day.temp_min_c }}°C / {{ day.temp_min_f }}°F</td>
+          <td class="{% if day.precipitation_probability_pct >= 40 %}rain-high{% else %}rain-low{% endif %}">
+            {{ day.precipitation_probability_pct }}%
+          </td>
+          <td>{{ day.precipitation_mm }}</td>
+          <td>{{ day.wind_speed_max_kmh }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% endif %}
+  </div>
+
+  <!-- Agent query log -->
+  <h2>Recent Agent Queries</h2>
+  <div class="log-section">
+    {% if query_log %}
+      {% for entry in query_log %}
+      <div class="log-entry">
+        <div class="log-ts">{{ entry.ts }}</div>
+        <div class="log-q">❓ {{ entry.question }}</div>
+        {% if entry.tool_calls %}
+        <div class="log-tools">🔧 {{ entry.tool_calls | join(', ') }}</div>
+        {% endif %}
+        <div class="log-a">💬 {{ entry.answer }}</div>
+      </div>
+      {% endfor %}
+    {% else %}
+      <p class="log-empty">No agent queries logged yet. Ask the Agent Bricks agent a weather question!</p>
+    {% endif %}
+  </div>
+
+</main>
+<footer>Data: Open-Meteo (CC BY 4.0) &amp; NWS / NOAA · No API key required</footer>
+</body>
+</html>
