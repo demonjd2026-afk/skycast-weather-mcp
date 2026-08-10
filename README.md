@@ -23,6 +23,7 @@ https://skycast-dashboard-7474654640109575.aws.databricksapps.com
 - [Local setup](#local-setup)
 - [Databricks deployment](#databricks-deployment)
 - [Dashboard](#dashboard)
+- [Prompt engineering](#prompt-engineering)
 - [Key engineering notes](#key-engineering-notes)
 - [Troubleshooting](#troubleshooting)
 - [Author](#author)
@@ -37,8 +38,8 @@ SkyCast is a **FastMCP server** that exposes 5 weather tools over the Model Cont
 
 | Question | Tool called | Answer |
 |----------|-------------|--------|
-| "Will it rain in Chicago tomorrow?" | `get_forecast` | 48% precipitation probability · 1.1 mm · dense drizzle |
-| "Will it rain in Chicago tomorrow?" | `get_travel_recommendation` | 48% rain · umbrella needed · score 8/10 |
+| "Will it rain in Chicago tomorrow?" *(prompt v1)* | `get_forecast` | 48% precipitation probability · 1.1 mm · dense drizzle |
+| "Will it rain in Chicago tomorrow?" *(prompt v2)* | `get_travel_recommendation` | 48% rain · umbrella needed · score 8/10 |
 | "Should I bring a jacket to Austin this weekend?" | `get_forecast` | Extreme heat 40.8°C / 105.4°F — no jacket, pack sunscreen |
 | "Compare weather in London, Tokyo and Sydney right now" | `compare_cities_weather` | London 25.3°C best · Tokyo 23.1°C humid · Sydney 12.1°C winter |
 | "Are there any severe weather alerts near London, UK?" | `get_severe_weather_alerts` | Explains NWS is US-only and points to the Met Office |
@@ -48,17 +49,17 @@ SkyCast is a **FastMCP server** that exposes 5 weather tools over the Model Cont
 
 ## Screenshots
 
-### 1. Forecast tool call — "Will it rain in Chicago tomorrow?"
+### 1. Before — "Will it rain in Chicago tomorrow?" routed to `get_forecast`
 
-The agent calls `get_forecast` with `{"location": "Chicago", "days": 2}` and the raw MCP tool output is shown inline, so every figure in the answer is traceable to the tool response.
+Under **system prompt v1**, the agent matched "tomorrow" to the `get_forecast` routing rule and called it with `{"location": "Chicago", "days": 2}`. The raw MCP tool output is shown inline, so every figure is traceable — but the user has to interpret `precipitation_probability_pct: 48` themselves. The scoring and umbrella logic already built into the server went unused.
 
-![Chicago rain forecast via get_forecast](screenshots/screenshot_1_chicago_rain.png)
+![Chicago rain question routed to get_forecast under prompt v1](screenshots/screenshot_1_chicago_rain.png)
 
-### 2. Same question, routed to the recommendation tool
+### 2. After — the same question routed to `get_travel_recommendation`
 
-Here the agent picks `get_travel_recommendation` instead — it returns the umbrella flag and a scored 8/10 go/no-go instead of raw forecast rows.
+**System prompt v2** adds an explicit override: *"For rain/umbrella/jacket/planning questions → ALWAYS call `get_travel_recommendation` first."* Same question, same data, better answer — the agent now returns the `umbrella_needed` flag and a scored 8/10 go/no-go instead of raw forecast rows. See [Prompt engineering](#prompt-engineering) for the full diff.
 
-![Chicago rain recommendation with umbrella flag and 8/10 score](screenshots/screenshot_5_chicago_rain_recommendation.png)
+![Chicago rain recommendation with umbrella flag and 8/10 score under prompt v2](screenshots/screenshot_5_chicago_rain_recommendation.png)
 
 ### 3. Multi-day planning — "Should I bring a jacket to Austin this weekend?"
 
@@ -330,6 +331,44 @@ The Flask dashboard (`skycast-dashboard`) shows:
 | `/healthz` | GET | Health probe — `{"status": "ok"}` |
 
 > The query log is in-memory only (`collections.deque(maxlen=50)`) and resets whenever the App restarts.
+
+---
+
+## Prompt engineering
+
+The agent's instructions live in [`agent_system_prompt.md`](agent_system_prompt.md) and went through one significant revision during testing. Screenshots 1 and 2 above are the same question asked before and after that change — a concrete demonstration that **tool selection is a prompt-design problem, not a server problem**. No server code changed between them.
+
+### The failure
+
+Prompt v1 routed tools with a flat description list:
+
+```
+- get_forecast: user asks about tomorrow, this week, weekend plans
+- get_travel_recommendation: user asks "should I go?", "bring an umbrella?", "good for hiking?"
+```
+
+"Will it rain in Chicago tomorrow?" contains the literal word *tomorrow*, so it matched `get_forecast` first. The agent returned raw forecast rows and re-derived a verdict in prose. The threshold logic in `get_travel_recommendation` — the part of this project that is actually *intelligence* rather than a passthrough — never ran.
+
+The categories overlapped, and the model resolved the overlap by surface keyword rather than by intent.
+
+### The fix
+
+Prompt v2 makes three changes:
+
+| Change | v1 | v2 |
+|--------|----|----|
+| `get_forecast` scope | "tomorrow, this week, weekend plans" | "a **raw multi-day overview with no judgment needed**" |
+| `get_travel_recommendation` scope | 3 example phrasings | 5 phrasings + "**ANY planning or judgment query for a specific date**" |
+| Tie-break | *(none)* | A standalone `IMPORTANT` line forcing `get_travel_recommendation` first, and explaining *why* — it fetches the forecast internally, so calling both is redundant |
+
+The decisive edit is the third. Narrowing the descriptions alone still leaves the model to arbitrate; an explicit precedence rule with a stated rationale removes the ambiguity.
+
+### Takeaways
+
+- **Overlapping tool descriptions are the default failure mode.** Two tools that can both plausibly answer a question will be resolved by keyword coincidence unless you rank them.
+- **Describe tools by the *shape of the answer*, not the vocabulary of the question.** "Raw overview, no judgment needed" partitions cleanly; "tomorrow, this week" does not.
+- **Say why, not just what.** Telling the model that `get_travel_recommendation` already calls the forecast internally stops it from "helpfully" calling both.
+- **A composite tool needs an explicit priority rule.** Any tool that wraps another one will lose keyword matches to the tool it wraps.
 
 ---
 
