@@ -1,23 +1,94 @@
 # ☁️ SkyCast — Weather Intelligence MCP Server
 
-> Real-time weather intelligence via the Model Context Protocol, deployed on Databricks.  
+> Real-time weather intelligence via the Model Context Protocol, deployed on Databricks.
 > Ask an AI agent natural-language weather questions and get answers grounded in live forecast data — no hallucination, no API keys required.
+
+**🔗 Live Dashboard URL:**
+
+https://skycast-dashboard-7474654640109575.aws.databricksapps.com
+
+*(The dashboard is a Databricks App — you need access to the workspace it is deployed in to open it.)*
+
+---
+
+## Table of contents
+
+- [What it does](#what-it-does)
+- [Screenshots](#screenshots)
+- [Architecture](#architecture)
+- [5 MCP tools](#5-mcp-tools)
+- [Weather APIs](#weather-apis)
+- [Repository structure](#repository-structure)
+- [Tech stack](#tech-stack)
+- [Local setup](#local-setup)
+- [Databricks deployment](#databricks-deployment)
+- [Dashboard](#dashboard)
+- [Key engineering notes](#key-engineering-notes)
+- [Troubleshooting](#troubleshooting)
+- [Author](#author)
 
 ---
 
 ## What it does
 
-SkyCast is a **FastMCP server** that exposes 5 weather tools over the Model Context Protocol (MCP). A Databricks Agent Bricks agent uses these tools to answer natural-language weather questions — every figure it reports comes directly from a tool call, never from the model's training data.
+SkyCast is a **FastMCP server** that exposes 5 weather tools over the Model Context Protocol (MCP). A Databricks Agent Bricks **Supervisor Agent** (`skycast-weather-agent`) calls these tools to answer natural-language weather questions — every figure it reports comes directly from a tool call, never from the model's training data.
 
-**Example interactions:**
+**Example interactions** (all captured from the live agent — see [Screenshots](#screenshots)):
 
 | Question | Tool called | Answer |
 |----------|-------------|--------|
+| "Will it rain in Chicago tomorrow?" | `get_forecast` | 48% precipitation probability · 1.1 mm · dense drizzle |
 | "Will it rain in Chicago tomorrow?" | `get_travel_recommendation` | 48% rain · umbrella needed · score 8/10 |
-| "Should I bring a jacket to Austin this weekend?" | `get_travel_recommendation` | Extreme heat 40.8°C/105.4°F — no jacket, pack sunscreen |
-| "Compare weather in London, Tokyo and Sydney" | `compare_cities_weather` | London 25.1°C best · Tokyo 23.2°C humid · Sydney 12.1°C winter |
-| "Any severe weather alerts near Dallas?" | `get_severe_weather_alerts` | Active NWS alerts with severity, urgency, and expiry |
-| "Good day for outdoor activities in Seattle?" | `get_travel_recommendation` | 0% rain · 28.6°C · score 10/10 — perfect conditions |
+| "Should I bring a jacket to Austin this weekend?" | `get_forecast` | Extreme heat 40.8°C / 105.4°F — no jacket, pack sunscreen |
+| "Compare weather in London, Tokyo and Sydney right now" | `compare_cities_weather` | London 25.3°C best · Tokyo 23.1°C humid · Sydney 12.1°C winter |
+| "Are there any severe weather alerts near London, UK?" | `get_severe_weather_alerts` | Explains NWS is US-only and points to the Met Office |
+| "Is it a good day for outdoor activities in Seattle on 2026-08-15?" | `get_travel_recommendation` | 0% rain · 28.6°C · score 10/10 — perfect conditions |
+
+---
+
+## Screenshots
+
+### 1. Forecast tool call — "Will it rain in Chicago tomorrow?"
+
+The agent calls `get_forecast` with `{"location": "Chicago", "days": 2}` and the raw MCP tool output is shown inline, so every figure in the answer is traceable to the tool response.
+
+![Chicago rain forecast via get_forecast](screenshots/screenshot_1_chicago_rain.png)
+
+### 2. Same question, routed to the recommendation tool
+
+Here the agent picks `get_travel_recommendation` instead — it returns the umbrella flag and a scored 8/10 go/no-go instead of raw forecast rows.
+
+![Chicago rain recommendation with umbrella flag and 8/10 score](screenshots/screenshot_5_chicago_rain_recommendation.png)
+
+### 3. Multi-day planning — "Should I bring a jacket to Austin this weekend?"
+
+The agent resolves "this weekend" to concrete dates, reads both days, and converts the extreme-heat thresholds into practical packing advice.
+
+![Austin weekend jacket question with extreme heat warning](screenshots/screenshot_2_austin_jacket.png)
+
+### 4. Multi-city comparison — London vs Tokyo vs Sydney
+
+A single `compare_cities_weather` call returns all three cities plus a best-weather ranking; the agent adds the seasonal context (Sydney is in winter).
+
+![Three-city weather comparison](screenshots/screenshot_3_city_comparison.png)
+
+### 5. Graceful non-US handling — severe weather alerts for London
+
+`get_severe_weather_alerts` is backed by the US National Weather Service. For a non-US location the broker returns a clean note rather than an error, and the agent redirects the user to the Met Office.
+
+![Non-US severe weather alert handling for London](screenshots/screenshot_6_london_nws_nonUS.png)
+
+### 6. Date-specific recommendation — Seattle on 2026-08-15
+
+`get_travel_recommendation` accepts an explicit ISO date and returns a 10/10 outdoor activity score with no umbrella needed.
+
+![Seattle date-specific travel recommendation scoring 10/10](screenshots/screenshot_7_seattle_recommendation_date.png)
+
+### 7. The live Flask dashboard
+
+Current conditions for 5 global cities, a 7-day forecast with switchable city tabs, and the recent agent query log — served by the second Databricks App.
+
+![SkyCast dashboard showing current conditions, 7-day forecast and agent query log](screenshots/screenshot_4_dashboard.png)
 
 ---
 
@@ -27,7 +98,7 @@ SkyCast is a **FastMCP server** that exposes 5 weather tools over the Model Cont
 User (natural language)
         │
         ▼
-skycast-weather-agent          ← Databricks Supervisor Agent
+skycast-weather-agent          ← Databricks Supervisor Agent (Agent Bricks)
         │
         │  MCP tool calls (streamable-http)
         ▼
@@ -53,15 +124,17 @@ Two independent Databricks Apps deploy from the same GitHub repo — the MCP ser
 
 ---
 
-## 5 MCP Tools
+## 5 MCP tools
 
 | Tool | Signature | Description |
 |------|-----------|-------------|
-| Current conditions | `get_current_weather(location)` | Live temperature (°C + °F), humidity, wind, precipitation, conditions |
-| Multi-day forecast | `get_forecast(location, days)` | Daily high/low, rain probability, wind — up to 16 days |
-| Travel recommendation | `get_travel_recommendation(location, target_date)` | Scored (0–10) go/no-go with umbrella flag, wind advisory, packing tips |
-| Severe weather alerts | `get_severe_weather_alerts(location)` | Active NWS alerts — event, severity, urgency, area, expiry (US only) |
+| Current conditions | `get_current_weather(location)` | Live temperature (°C + °F), feels-like, humidity, wind speed/direction, precipitation, day/night flag |
+| Multi-day forecast | `get_forecast(location, days=7)` | Daily high/low, rain probability, precipitation, max wind — 1 to 16 days |
+| Travel recommendation | `get_travel_recommendation(location, target_date="")` | Scored (0–10) go/no-go with umbrella flag, wind advisory, packing tips |
+| Severe weather alerts | `get_severe_weather_alerts(location)` | Active NWS alerts — event, headline, severity, urgency, area, effective, expiry (US only) |
 | City comparison | `compare_cities_weather(cities)` | Side-by-side current conditions for 2–5 cities with best-weather ranking |
+
+Every tool catches `ValueError` / `RuntimeError` and returns `{"error": "..."}` instead of raising, so a bad location never breaks the agent turn.
 
 ### Prediction logic — `get_travel_recommendation`
 
@@ -69,23 +142,25 @@ This tool applies threshold-based logic to the forecast — it is not a raw API 
 
 | Condition | Threshold | Deduction |
 |-----------|-----------|-----------|
-| Rain probability | ≥ 40% | −1 per 20% band (max −4) |
+| Base score | — | +10 |
+| Rain probability | ≥ 40% (umbrella flag) | −1 per 20% band (max −4) |
 | Heavy rain | ≥ 10 mm | −2 |
 | Strong wind | ≥ 40 km/h | −1 |
 | Extreme heat | ≥ 38°C | −2 |
 | Frost risk | ≤ 2°C overnight | −1 |
-| Base score | — | +10 |
 
-Returns: `outdoor_activity_score` (0–10), `umbrella_needed`, `wind_advisory`, `extreme_temp_warning`, `recommendation` (str), `tips` (list).
+Score is floored at 0. Returns: `outdoor_activity_score` (0–10), `umbrella_needed`, `wind_advisory`, `extreme_temp_warning`, `recommendation` (str), `tips` (list).
+
+**Date validation:** `target_date` must be ISO `YYYY-MM-DD`, not in the past, and within 16 days — Open-Meteo's forecast horizon. Anything else raises a clear `ValueError` the agent surfaces to the user.
 
 ---
 
 ## Weather APIs
 
-| API | Auth | Coverage | Calls/day |
-|-----|------|----------|-----------|
-| [Open-Meteo](https://open-meteo.com/) | None — zero signup | Global geocoding + forecast | ~10,000 free |
-| [NWS / NOAA](https://api.weather.gov/) | None — zero signup | US severe weather alerts | Unlimited |
+| API | Auth | Coverage | Limits |
+|-----|------|----------|--------|
+| [Open-Meteo](https://open-meteo.com/) | None — zero signup | Global geocoding + forecast (16 days) | ~10,000 free calls/day |
+| [NWS / NOAA](https://api.weather.gov/) | None — zero signup (User-Agent header required) | US severe weather alerts | Unlimited |
 
 No `.env` file needed. No API keys anywhere in the codebase.
 
@@ -99,22 +174,23 @@ skycast-weather-mcp/
 │   ├── weather_mcp_server.py     # FastMCP server — 5 thin @mcp.tool wrappers
 │   ├── weather_broker.py         # All HTTP calls + parsing (Open-Meteo, NWS)
 │   ├── requirements.txt          # fastmcp, httpx
-│   └── app.yaml                  # Databricks App config (streamable-http)
+│   └── app.yaml                  # Databricks App config (streamable-http + CAN_USE perms)
 ├── dashboard/
 │   ├── app.py                    # Flask dashboard — current conditions, forecast, agent log
-│   ├── weather_broker.py         # Duplicate of mcp_server copy (independent deploy)
+│   ├── weather_broker.py         # Trimmed copy — only geocode/current/forecast
 │   ├── templates/
-│   │   └── index.html            # Dark-themed dashboard UI
+│   │   └── index.html            # Dark-themed dashboard UI (no JS framework, no CDN)
 │   ├── requirements.txt          # flask, httpx
 │   └── app.yaml                  # Databricks App config
+├── screenshots/                  # Agent + dashboard screenshots used in this README
 ├── agent_system_prompt.md        # System prompt for the Agent Bricks agent
 ├── skycast-weather-mcp-presentation.pdf  # Project presentation
-├── .env.example
+├── LICENSE                       # MIT
 ├── .gitignore
 └── README.md
 ```
 
-> `weather_broker.py` is duplicated in both `mcp_server/` and `dashboard/` because each Databricks App deploys independently from its own subfolder — there is no shared Python package install step across Apps.
+> `weather_broker.py` exists in both `mcp_server/` and `dashboard/` because each Databricks App deploys independently from its own subfolder — there is no shared Python package install step across Apps. The dashboard copy is a **trimmed subset**: it keeps `_geocode`, `get_current_weather` and `get_forecast` only, since the UI never needs alerts, recommendations, or city comparison. `mcp_server/weather_broker.py` is the canonical, fully documented version.
 
 ---
 
@@ -122,12 +198,13 @@ skycast-weather-mcp/
 
 | Component | Technology | Why |
 |-----------|-----------|-----|
-| MCP server | FastMCP 3.4.6 | Native `@mcp.tool` decorators, auto-generates tool schema, streamable-http transport |
+| MCP server | FastMCP (`fastmcp>=2.0.0`) | Native `@mcp.tool` decorators, auto-generates tool schema from type hints + docstrings, streamable-http transport |
+| HTTP client | httpx (`>=0.27.0`) | Timeouts, `raise_for_status`, one dependency for both apps |
 | Forecast data | Open-Meteo | Zero signup, zero key, global coverage, WMO-coded conditions |
 | Alert data | NWS / NOAA | Official US government data, keyless, real-time GeoJSON |
-| Agent | Databricks Supervisor Agent | Supports external MCP servers via Unity AI Gateway |
+| Agent | Databricks Supervisor Agent (Agent Bricks) | Supports external MCP servers via Unity AI Gateway |
 | MCP gateway | Unity AI Gateway | Registers the MCP server, governs tool access, records usage |
-| Dashboard | Flask | Lightweight, serverless-friendly, fits Databricks App model |
+| Dashboard | Flask (`>=3.0.0`) | Lightweight, serverless-friendly, fits the Databricks App model |
 | Auth | OAuth M2M (service principal) | Databricks Apps require workspace OAuth — PAT tokens are rejected by the App proxy |
 
 ---
@@ -151,6 +228,8 @@ python app.py
 # Open http://localhost:8001
 ```
 
+Ports are read from the environment: the MCP server uses `DATABRICKS_APP_PORT` (default `8000`), the dashboard uses `PORT` (default `8001`).
+
 **Smoke-test the MCP server:**
 
 ```bash
@@ -163,6 +242,14 @@ curl -X POST http://localhost:8000/mcp \
 curl -X POST http://localhost:8000/mcp \
   -H "Content-Type: application/json" \
   -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_current_weather","arguments":{"location":"Chicago"}}}'
+```
+
+**Smoke-test the dashboard:**
+
+```bash
+curl http://localhost:8001/healthz
+curl "http://localhost:8001/api/weather?city=Chicago"
+curl "http://localhost:8001/api/forecast?city=Chicago&days=3"
 ```
 
 ---
@@ -184,14 +271,15 @@ Workspace → **Add** → **Git folder** → paste repo URL → Create.
 
 ### 3. Deploy the MCP server App
 
-Compute → **Apps** → **Create app** → Custom  
-Source: Git folder → subfolder `mcp_server/`  
-Name: `skycast-weather-mcp` → **Deploy**  
-Copy the App URL once Running.
+Compute → **Apps** → **Create app** → Custom
+Source: Git folder → subfolder `mcp_server/`
+Name: `skycast-weather-mcp` → **Deploy**
+Copy the App URL once the status is Running.
 
 ### 4. Deploy the Dashboard App
 
 Same steps, subfolder `dashboard/`, name `skycast-dashboard`.
+This is the app served at the Live URL at the top of this README.
 
 ### 5. Register the MCP server in AI Gateway
 
@@ -207,16 +295,19 @@ AI/ML → **AI Gateway** → **MCPs** → **+ MCP** → Connect an existing MCP 
 | Client secret | Generated from the service principal Secrets tab |
 | OAuth scope | `all-apis` |
 
-> **Auth note:** Databricks Apps use workspace OAuth — PAT Bearer tokens are silently rejected by the App proxy. Use OAuth M2M with a service principal instead.  
-> The App also needs **Share → All workspace users → Can Use** permission for the AI Gateway to reach it.
+> **Auth note:** Databricks Apps use workspace OAuth — PAT Bearer tokens are silently rejected by the App proxy. Use OAuth M2M with a service principal instead.
+> The App also needs **Share → All workspace users → Can Use** permission for the AI Gateway to reach it. `mcp_server/app.yaml` declares this as a `CAN_USE` permission for the `users` group.
 
-Click **Create & load tools** — all 5 tools are discovered automatically.
+Click **Create & load tools** — all 5 tools are discovered automatically from the FastMCP schema.
 
 ### 6. Create the Agent Bricks agent
 
-AI/ML → **Agents** → **Create agent** → Supervisor Agent  
-Tools → **Add a UC MCP Service** → select `main.default.skycast_weather_mcp`  
-Instructions → paste contents of `agent_system_prompt.md`
+AI/ML → **Agents** → **Create agent** → Supervisor Agent
+Name: `skycast-weather-agent`
+Tools → **Add a UC MCP Service** → select `main.default.skycast_weather_mcp`
+Instructions → paste the contents of `agent_system_prompt.md`
+
+The system prompt tells the agent which tool to reach for, to report both °C and °F, to never guess figures, and to explain the 16-day forecast limit rather than extrapolating. Tools appear to the agent as `main_default_skycast_weather_mcp__<tool_name>` (visible in the screenshots above).
 
 ---
 
@@ -224,9 +315,21 @@ Instructions → paste contents of `agent_system_prompt.md`
 
 The Flask dashboard (`skycast-dashboard`) shows:
 
-- **Current conditions** for 5 global cities (live from Open-Meteo)
-- **7-day forecast** with switchable city tabs — high/low, rain probability, wind
-- **Recent agent queries** — logged via a `/log` POST endpoint the agent can call
+- **Current conditions** for 5 demo cities — New York, London, Tokyo, Sydney, Mumbai (live from Open-Meteo)
+- **7-day forecast** with switchable city tabs — high/low in °C and °F, rain probability, precipitation, wind
+- **Recent agent queries** — an in-memory ring buffer of the last 50 queries, logged via the `/log` endpoint
+
+### Endpoints
+
+| Route | Method | Purpose |
+|-------|--------|---------|
+| `/` | GET | Dashboard UI; `?city=<name>` selects the forecast city |
+| `/api/weather?city=<name>` | GET | JSON current conditions |
+| `/api/forecast?city=<name>&days=<n>` | GET | JSON multi-day forecast |
+| `/log` | POST | Record an agent query `{question, tool_calls, answer}` |
+| `/healthz` | GET | Health probe — `{"status": "ok"}` |
+
+> The query log is in-memory only (`collections.deque(maxlen=50)`) and resets whenever the App restarts.
 
 ---
 
@@ -234,15 +337,40 @@ The Flask dashboard (`skycast-dashboard`) shows:
 
 **Broker pattern** — all HTTP calls and response parsing live in `weather_broker.py`. Tool functions in `weather_mcp_server.py` are thin wrappers that validate inputs, call the broker, and catch errors. This separation means adding or changing tools never requires touching HTTP code.
 
-**Transport** — FastMCP's SSE transport (`/sse`) returns HTTP 406 to Databricks AI Gateway's POST-based discovery probes. The correct transport for Databricks is `streamable-http` (`/mcp`).
+**Transport** — FastMCP's SSE transport (`/sse`) returns HTTP 406 to Databricks AI Gateway's POST-based discovery probes. The correct transport for Databricks is `streamable-http`, served at `/mcp`. The commit history of this repo records the switch to SSE and back.
 
 **Error handling** — every tool catches `ValueError` and `RuntimeError` and returns `{"error": "..."}` rather than raising. The agent's system prompt instructs it to surface these errors clearly and ask for a more specific location name if geocoding fails.
 
-**Non-US alerts** — `get_severe_weather_alerts` calls the NWS API for any location. For non-US coordinates, the API returns an empty result; the broker wraps this in a clean note rather than an error, so the agent can respond gracefully.
+**Non-US alerts** — `get_severe_weather_alerts` checks the geocoded country first. For non-US coordinates it returns `alert_count: 0` with an explanatory `note` instead of an error, so the agent can respond gracefully (screenshot 5 above).
+
+**WMO code translation** — Open-Meteo returns numeric WMO weather codes. The broker maps them to human-readable strings ("Dense drizzle", "Violent rain showers") so the agent never has to interpret a raw integer.
+
+**Unit duplication** — every temperature is returned in both °C and °F by the broker, not converted by the model. This removes an entire class of arithmetic hallucination.
+
+**Partial-failure tolerance** — `compare_cities_weather` collects per-city errors into `failed_lookups` and still returns results for the cities that resolved, rather than failing the whole comparison.
+
+---
+
+## Troubleshooting
+
+| Symptom | Cause | Fix |
+|---------|-------|-----|
+| AI Gateway returns HTTP 406 on tool discovery | Server running SSE transport | Use `transport="streamable-http"` and register the `/mcp` URL |
+| Gateway returns 401/403 | PAT token used | Switch to OAuth M2M with a service principal, scope `all-apis` |
+| Gateway reaches the App but gets a login page | App not shared | Share → All workspace users → **Can Use** |
+| `Could not resolve location '<x>'` | Geocoder miss | Use a more specific name, e.g. "Paris, France" |
+| `target_date is more than 16 days out` | Beyond Open-Meteo horizon | Ask for a date within 16 days |
+| Alerts empty for a non-US city | Expected — NWS is US-only | Check the local meteorological service |
+
+---
+
+## License
+
+MIT — see [LICENSE](LICENSE).
 
 ---
 
 ## Author
 
-**Jayanth Dolai** · Senior Data Engineer  
+**Jayanth Dolai** · Senior Data Engineer
 [LinkedIn](https://www.linkedin.com/in/jayanth-dolai-7b115213a/) · [GitHub](https://github.com/demonjd2026-afk)
