@@ -11,3 +11,7 @@ env:
   #     secretKey: weather-api-key
   - name: APP_ENV
     value: "production"
+
+permissions:
+  - level: CAN_USE
+    group_name: users
