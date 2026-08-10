@@ -199,4 +199,4 @@ if __name__ == "__main__":
     import os
     # Databricks Apps injects the port via DATABRICKS_APP_PORT
     port = int(os.environ.get("DATABRICKS_APP_PORT", 8000))
-    mcp.run(transport="streamable-http", host="0.0.0.0", port=port)
+    mcp.run(transport="sse", host="0.0.0.0", port=port)
